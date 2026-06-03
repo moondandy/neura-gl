@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spherical Neural Mesh</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="scene" aria-label="Interactive spherical neural network visualization"></canvas>
+  <nav id="view-controls" aria-label="View controls">
+    <button id="default-view" type="button">Default</button>
+    <button id="connected-design" type="button">Connected design</button>
+  </nav>
+  <div id="labels" aria-label="Neural capability labels"></div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
