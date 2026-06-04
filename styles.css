@@ -71,10 +71,15 @@ body {
   background: rgba(18, 24, 35, 0.86);
 }
 
+#view-controls button[aria-pressed="true"] {
+  border-color: rgba(255, 255, 255, 0.56);
+  background: rgba(18, 24, 35, 0.86);
+}
+
 .node-label {
   position: absolute;
-  min-width: 104px;
-  padding: 8px 11px;
+  min-width: 34px;
+  padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--label-color) 76%, white 8%);
   border-radius: 8px;
   background: rgba(5, 7, 11, 0.72);
@@ -86,8 +91,13 @@ body {
   text-align: center;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
   transform: translate3d(-999px, -999px, 0);
-  transition: opacity 150ms ease;
+  transition: min-width 160ms ease, opacity 150ms ease, box-shadow 160ms ease;
   white-space: nowrap;
+}
+
+.node-label.is-hovered {
+  min-width: 104px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36), 0 0 24px color-mix(in srgb, var(--label-color) 62%, transparent);
 }
 
 .node-label::before {
@@ -118,8 +128,12 @@ body {
   }
 
   .node-label {
-    min-width: 88px;
+    min-width: 32px;
     padding: 7px 9px;
     font-size: 12px;
+  }
+
+  .node-label.is-hovered {
+    min-width: 88px;
   }
 }

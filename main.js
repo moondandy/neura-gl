@@ -8,6 +8,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 const canvas = document.querySelector("#scene");
 const labelLayer = document.querySelector("#labels");
 const defaultViewButton = document.querySelector("#default-view");
+const autoRotateButton = document.querySelector("#auto-rotate");
 const connectedDesignButton = document.querySelector("#connected-design");
 
 const CONFIG = {
@@ -22,33 +23,80 @@ const GROUPS = [
     label: "Intelligence",
     color: "#ef3f46",
     direction: new THREE.Vector3(-1, 0, 0),
-    anchor: new THREE.Vector3(-0.66, 0, -0.24)
+    anchor: new THREE.Vector3(-0.78, 0, -0.24)
+  },
+  {
+    id: "design",
+    label: "Design",
+    color: "#ffd94d",
+    direction: new THREE.Vector3(0, 1, 0),
+    anchor: new THREE.Vector3(-0.36, 0, 0.18)
   },
   {
     id: "evaluation",
     label: "Evaluation",
     color: "#ff8a22",
     direction: new THREE.Vector3(1, 0, 0),
-    anchor: new THREE.Vector3(0.22, 0, -0.12)
+    anchor: new THREE.Vector3(0.08, 0, -0.12)
   },
   {
-    id: "creative",
-    label: "Creative",
-    color: "#ffd94d",
-    direction: new THREE.Vector3(0, 1, 0),
-    anchor: new THREE.Vector3(-0.22, 0, 0.18)
-  },
-  {
-    id: "design",
-    label: "Design",
+    id: "activation",
+    label: "Activation",
     color: "#ff55ad",
     direction: new THREE.Vector3(0, -1, 0),
-    anchor: new THREE.Vector3(0.66, 0, 0.26)
+    anchor: new THREE.Vector3(0.52, 0, 0.26)
+  },
+  {
+    id: "signal",
+    label: "Signal",
+    color: "#5ff6ff",
+    direction: new THREE.Vector3(1, 0, 0),
+    anchor: new THREE.Vector3(0.96, 0, -0.02)
   }
 ];
 
 const groupById = new Map(GROUPS.map((group) => [group.id, group]));
-const CONNECTED_SEQUENCE = ["intelligence", "creative", "evaluation", "design"];
+const CONNECTED_SEQUENCE = ["intelligence", "design", "evaluation", "activation", "signal"];
+const CONNECTED_TITLE = "CONNECTED";
+const CONNECTED_TITLE_Z_OFFSETS = [-2.4, 1.35, -1.1, 2.5, -0.45, 1.85, -2.85, 0.7, 2.15];
+const CONNECTED_TITLE_TARGET_HEIGHT = 56;
+const CONNECTED_TITLE_NODE_GAP = 106;
+const DEFAULT_VIEW_DISTANCE_SCALE = 1.55;
+const CONNECTED_TITLE_ZOOM_FADE_END_SCALE = 0.72;
+const SEQUENCE_LABEL_DURATION = 1.08;
+const SEQUENCE_PATH_START_OFFSET = 0.78;
+const SEQUENCE_PATH_DRAW_DURATION = 1.17;
+const SEQUENCE_PATH_FADE_DURATION = 0.55;
+const SEQUENCE_STEP_DURATION = SEQUENCE_PATH_START_OFFSET + SEQUENCE_PATH_DRAW_DURATION;
+const SIGNAL_ROUTE_PROFILES = [
+  {
+    detour: new THREE.Vector3(0, 2.85, -2.15),
+    wobble: new THREE.Vector3(0, -0.48, 0.76),
+    delay: 0,
+    opacity: 0.72
+  },
+  {
+    detour: new THREE.Vector3(0, -3.15, -2.95),
+    wobble: new THREE.Vector3(0, 0.64, -0.52),
+    delay: 0.05,
+    opacity: 1
+  },
+  {
+    detour: new THREE.Vector3(0, 1.05, 2.35),
+    wobble: new THREE.Vector3(0, -0.1, 0.58),
+    delay: 0.1,
+    opacity: 0.58
+  },
+  {
+    detour: new THREE.Vector3(0, -1.05, 2.75),
+    wobble: new THREE.Vector3(0, 0.1, -0.7),
+    delay: 0.14,
+    opacity: 0.54
+  }
+];
+const SIGNAL_ROUTE_REUSE_PENALTY = 8;
+const SIGNAL_ROUTE_DEVIATION_WEIGHT = 0.22;
+const CONNECTED_SEQUENCE_CYCLE = CONNECTED_SEQUENCE.length * SEQUENCE_STEP_DURATION + SEQUENCE_PATH_FADE_DURATION + 0.35;
 
 const state = {
   pointerInside: false,
@@ -59,6 +107,13 @@ const state = {
   lastInteractionTime: 0,
   reveal: 0,
   sequenceSignals: new Float32Array(0),
+  signalPathSignals: new Float32Array(0),
+  signalPathOrder: -1,
+  signalPathProgress: 0,
+  signalPathOpacity: 0,
+  defaultViewWeight: 1,
+  defaultCameraDistance: 1,
+  autoRotateY: false,
   connectedDesignActive: false,
   connectedDesignStart: 0
 };
@@ -92,7 +147,7 @@ controls.dampingFactor = 0.07;
 controls.enablePan = false;
 controls.autoRotate = false;
 controls.minDistance = 10;
-controls.maxDistance = 70;
+controls.maxDistance = 140;
 controls.minPolarAngle = 0.14;
 controls.maxPolarAngle = Math.PI - 0.14;
 
@@ -108,6 +163,9 @@ let labelAnchors = [];
 let nodesMesh = null;
 let linesMesh = null;
 let guideGroup = null;
+let signalPath = null;
+let connectedTitleGroup = null;
+let connectedTitleLetters = [];
 let starField = null;
 let nodeMaterial = null;
 let nodeSignalAttribute = null;
@@ -115,6 +173,7 @@ let nodeColorAttribute = null;
 let nodePositionAttribute = null;
 let linePositionAttribute = null;
 let lineColorAttribute = null;
+let signalPathPositionAttribute = null;
 let displaySignals = new Float32Array(0);
 
 const clock = new THREE.Clock();
@@ -211,6 +270,11 @@ defaultViewButton.addEventListener("click", () => {
   goToDefaultView();
 });
 
+autoRotateButton.addEventListener("click", () => {
+  markInteraction();
+  toggleAutoRotate();
+});
+
 connectedDesignButton.addEventListener("click", () => {
   markInteraction();
   toggleConnectedDesign();
@@ -244,6 +308,8 @@ function buildNetwork() {
   createPointCloud();
   createConnections();
   createGuide();
+  createSignalPath();
+  createConnectedTitle();
   createLabels();
   refreshColors();
 }
@@ -488,6 +554,7 @@ function createPointCloud() {
   nodeSignalAttribute = geometry.getAttribute("aSignal");
   nodeColorAttribute = geometry.getAttribute("aColor");
   state.sequenceSignals = new Float32Array(nodes.length);
+  state.signalPathSignals = new Float32Array(nodes.length);
 }
 
 function createConnections() {
@@ -545,6 +612,59 @@ function createGuide() {
   networkGroup.add(guideGroup);
 }
 
+function createSignalPath() {
+  const transitions = CONNECTED_SEQUENCE.map((groupId, order) => {
+    const nextGroupId = CONNECTED_SEQUENCE[(order + 1) % CONNECTED_SEQUENCE.length];
+    const startAnchor = getLabelAnchor(groupId);
+    const endAnchor = getLabelAnchor(nextGroupId);
+    if (!startAnchor || !endAnchor) return null;
+
+    return {
+      order,
+      fromGroupId: groupId,
+      toGroupId: nextGroupId,
+      startNodeIndex: startAnchor.nodeIndex,
+      endNodeIndex: endAnchor.nodeIndex,
+      color: getSequenceTransitionColor(groupId, nextGroupId),
+      routes: buildSignalRoutes(startAnchor.nodeIndex, endAnchor.nodeIndex)
+    };
+  }).filter(Boolean);
+
+  const segmentCount = transitions.reduce((total, transition) => {
+    return total + transition.routes.reduce((sum, route) => sum + route.nodeIndices.length - 1, 0);
+  }, 0);
+  if (!segmentCount) return;
+
+  const vertices = new Float32Array(segmentCount * 2 * 3);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+
+  const material = new THREE.LineBasicMaterial({
+    color: "#ffffff",
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+
+  const group = new THREE.Group();
+  const line = new THREE.LineSegments(geometry, material);
+  line.renderOrder = 2;
+  group.add(line);
+
+  group.visible = false;
+  signalPath = { group, line, transitions };
+  networkGroup.add(group);
+  signalPathPositionAttribute = geometry.getAttribute("position");
+  updateSignalPath();
+}
+
+function getSequenceTransitionColor(fromGroupId, toGroupId) {
+  const fromColor = new THREE.Color(groupById.get(fromGroupId)?.color || "#ffffff");
+  const toColor = new THREE.Color(groupById.get(toGroupId)?.color || "#ffffff");
+  return fromColor.lerp(toColor, 0.48).multiplyScalar(1.32);
+}
+
 function makeRing(radius, position, rotation, material) {
   const segments = 160;
   const vertices = [];
@@ -560,17 +680,141 @@ function makeRing(radius, position, rotation, material) {
   return ring;
 }
 
+function createConnectedTitle() {
+  connectedTitleGroup = new THREE.Group();
+  connectedTitleLetters = CONNECTED_TITLE.split("").map((letter, index) => {
+    const textureData = createLetterTexture(letter);
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const material = new THREE.MeshBasicMaterial({
+      map: textureData.texture,
+      transparent: true,
+      opacity: 1,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.renderOrder = 4;
+    mesh.userData.zOffset = CONNECTED_TITLE_Z_OFFSETS[index] || 0;
+    mesh.userData.aspect = textureData.aspect;
+    connectedTitleGroup.add(mesh);
+    return mesh;
+  });
+
+  scene.add(connectedTitleGroup);
+  updateConnectedTitleLayout();
+}
+
+function createLetterTexture(letter) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 192;
+  canvas.height = 160;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.font = "900 112px Inter, Arial, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.shadowColor = "rgba(255, 255, 255, 0.28)";
+  context.shadowBlur = 18;
+  context.fillStyle = "#ffffff";
+  context.fillText(letter, canvas.width / 2, canvas.height / 2 + 4);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+
+  const metrics = context.measureText(letter);
+  return {
+    texture,
+    aspect: Math.max(0.52, (metrics.width + 18) / 112)
+  };
+}
+
+function updateConnectedTitleLayout() {
+  if (!connectedTitleGroup || !connectedTitleLetters.length) return;
+
+  const projectedNodes = labelAnchors
+    .map((anchor) => nodes[anchor.nodeIndex])
+    .filter(Boolean)
+    .map((node) => {
+      const world = node.basePosition.clone();
+      networkGroup.localToWorld(world);
+      const projected = world.project(camera);
+      return {
+        x: (projected.x * 0.5 + 0.5) * window.innerWidth,
+        y: (-projected.y * 0.5 + 0.5) * window.innerHeight
+      };
+    });
+
+  if (!projectedNodes.length) return;
+
+  const bounds = projectedNodes.reduce((box, point) => ({
+    minX: Math.min(box.minX, point.x),
+    maxX: Math.max(box.maxX, point.x),
+    minY: Math.min(box.minY, point.y)
+  }), { minX: Number.POSITIVE_INFINITY, maxX: Number.NEGATIVE_INFINITY, minY: Number.POSITIVE_INFINITY });
+
+  const heightPx = Math.max(46, Math.min(68, CONNECTED_TITLE_TARGET_HEIGHT * Math.min(window.innerHeight / 720, 1.18)));
+  const spacingPx = heightPx * 0.04;
+  const widths = connectedTitleLetters.map((mesh) => mesh.userData.aspect * heightPx);
+  const totalWidth = widths.reduce((sum, width) => sum + width, 0) + spacingPx * (widths.length - 1);
+  const startX = (bounds.minX + bounds.maxX) * 0.5 - totalWidth * 0.5;
+  const targetY = Math.max(92, bounds.minY - CONNECTED_TITLE_NODE_GAP * Math.min(window.innerHeight / 720, 1.18));
+  const fov = THREE.MathUtils.degToRad(camera.fov);
+  const tan = Math.tan(fov / 2);
+  const aspect = Math.max(camera.aspect || 1, 0.1);
+
+  let cursorX = startX;
+  connectedTitleLetters.forEach((mesh, index) => {
+    const widthPx = widths[index];
+    const centerX = cursorX + widthPx * 0.5;
+    const ndcX = (centerX / window.innerWidth) * 2 - 1;
+    const ndcY = -((targetY / window.innerHeight) * 2 - 1);
+    const z = mesh.userData.zOffset;
+    const depth = Math.max(1, camera.position.z - z);
+    const worldHeight = (heightPx / window.innerHeight) * 2 * depth * tan;
+    const worldWidth = worldHeight * mesh.userData.aspect;
+
+    mesh.position.set(
+      ndcX * depth * tan * aspect,
+      ndcY * depth * tan,
+      z
+    );
+    mesh.scale.set(worldWidth, worldHeight, 1);
+    cursorX += widthPx + spacingPx;
+  });
+}
+
+function updateConnectedTitle() {
+  if (!connectedTitleGroup) return;
+  const distance = camera.position.distanceTo(controls.target);
+  const fitDistance = getFitDistance();
+  const fadeEndDistance = fitDistance * CONNECTED_TITLE_ZOOM_FADE_END_SCALE;
+  const zoomWeight = distance >= fitDistance ? 1 : smoothStep(fadeEndDistance, fitDistance, distance);
+  const opacity = THREE.MathUtils.clamp(state.defaultViewWeight * zoomWeight, 0, 1);
+  connectedTitleGroup.visible = opacity > 0.01;
+  connectedTitleLetters.forEach((mesh) => {
+    mesh.material.opacity = opacity;
+    mesh.lookAt(camera.position);
+  });
+}
+
 function createLabels() {
   labelLayer.innerHTML = "";
 
   labelAnchors.forEach((anchor) => {
     const label = document.createElement("div");
     label.className = "node-label";
-    label.textContent = anchor.group.label;
+    label.textContent = getShortLabel(anchor.group);
+    label.setAttribute("aria-label", anchor.group.label);
     label.style.setProperty("--label-color", anchor.group.color);
     labelLayer.appendChild(label);
     anchor.element = label;
   });
+}
+
+function getShortLabel(group) {
+  return group.label.slice(0, 1).toUpperCase();
 }
 
 function refreshColors() {
@@ -610,7 +854,8 @@ function updateSignalAttributes(dt = 0.016) {
     state.hoverSignals[index] = hoverSignal;
 
     const sequenceSignal = state.sequenceSignals[index] || 0;
-    const signal = Math.max(node.signal, hoverSignal, sequenceSignal);
+    const pathSignal = state.signalPathSignals[index] || 0;
+    const signal = Math.max(node.signal, hoverSignal, sequenceSignal, pathSignal);
     displaySignals[index] = signal;
     nodeSignalAttribute.setX(index, signal);
   });
@@ -626,7 +871,9 @@ function updateLineColors() {
       nodes[edge.a].signal,
       nodes[edge.b].signal,
       state.sequenceSignals[edge.a] || 0,
-      state.sequenceSignals[edge.b] || 0
+      state.sequenceSignals[edge.b] || 0,
+      state.signalPathSignals[edge.a] || 0,
+      state.signalPathSignals[edge.b] || 0
     );
     const sequenceLine = getConnectedDesignLineSignal(edge);
     const revealedBase = (0.4 + edge.strength * 0.42) * state.reveal;
@@ -643,7 +890,7 @@ function updateLineColors() {
 }
 
 function getConnectedDesignLineSignal(edge) {
-  if (!state.connectedDesignActive) return 0;
+  if (!state.connectedDesignActive || state.reveal < 0.08) return 0;
 
   let signal = 0;
   labelAnchors.forEach((anchor) => {
@@ -653,11 +900,198 @@ function getConnectedDesignLineSignal(edge) {
   return signal;
 }
 
+function getLabelAnchor(groupId) {
+  return labelAnchors.find((anchor) => anchor.group.id === groupId) || null;
+}
+
+function buildSignalRoutes(signalIndex, intelligenceIndex) {
+  const reused = new Set();
+  const routes = SIGNAL_ROUTE_PROFILES.map((profile) => {
+    const route = findSignalRoute(signalIndex, intelligenceIndex, profile, reused);
+    route.slice(1, -1).forEach((nodeIndex) => reused.add(nodeIndex));
+    return {
+      nodeIndices: route,
+      delay: profile.delay,
+      opacity: profile.opacity
+    };
+  });
+
+  return routes.filter((route) => route.nodeIndices.length > 1);
+}
+
+function findSignalRoute(startIndex, endIndex, profile, reused) {
+  const candidates = getSignalRouteCandidates(startIndex, endIndex, profile, reused);
+
+  for (const candidate of candidates.slice(0, 14)) {
+    const firstLeg = shortestSignalPath(startIndex, candidate.index, profile, reused);
+    const secondLeg = shortestSignalPath(candidate.index, endIndex, profile, reused);
+    if (!firstLeg.length || !secondLeg.length) continue;
+
+    const route = firstLeg.concat(secondLeg.slice(1));
+    if (route.length >= 4) return route;
+  }
+
+  const fallback = shortestSignalPath(startIndex, endIndex, profile, reused);
+  return fallback.length ? fallback : [startIndex, endIndex];
+}
+
+function getSignalRouteCandidates(startIndex, endIndex, profile, reused) {
+  const start = nodes[startIndex].basePosition;
+  const end = nodes[endIndex].basePosition;
+
+  return nodes
+    .filter((node) => !node.isLabelAnchor && node.index !== startIndex && node.index !== endIndex)
+    .map((node) => {
+      const stop = getRouteStop(node.basePosition, start, end);
+      const guide = getSignalRouteGuidePoint(start, end, profile, stop);
+      const middlePenalty = Math.abs(stop - 0.5) * 4;
+      const reusePenalty = reused.has(node.index) ? SIGNAL_ROUTE_REUSE_PENALTY : 0;
+      return {
+        index: node.index,
+        score: node.basePosition.distanceTo(guide) + middlePenalty + reusePenalty
+      };
+    })
+    .sort((a, b) => a.score - b.score);
+}
+
+function shortestSignalPath(startIndex, endIndex, profile, reused) {
+  const distances = new Float32Array(nodes.length);
+  const previous = new Int32Array(nodes.length);
+  const visited = new Uint8Array(nodes.length);
+  distances.fill(Number.POSITIVE_INFINITY);
+  previous.fill(-1);
+  distances[startIndex] = 0;
+
+  for (let step = 0; step < nodes.length; step += 1) {
+    let current = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    for (let index = 0; index < nodes.length; index += 1) {
+      if (visited[index] || distances[index] >= bestDistance) continue;
+      current = index;
+      bestDistance = distances[index];
+    }
+
+    if (current === -1 || current === endIndex) break;
+    visited[current] = 1;
+
+    nodes[current].neighbors.forEach((neighborIndex) => {
+      if (visited[neighborIndex]) return;
+      if (nodes[neighborIndex].isLabelAnchor && neighborIndex !== endIndex) return;
+
+      const cost = getSignalRouteEdgeCost(current, neighborIndex, startIndex, endIndex, profile, reused);
+      const nextDistance = distances[current] + cost;
+      if (nextDistance >= distances[neighborIndex]) return;
+
+      distances[neighborIndex] = nextDistance;
+      previous[neighborIndex] = current;
+    });
+  }
+
+  if (!Number.isFinite(distances[endIndex])) return [];
+
+  const route = [];
+  let cursor = endIndex;
+  while (cursor !== -1) {
+    route.push(cursor);
+    if (cursor === startIndex) break;
+    cursor = previous[cursor];
+  }
+
+  return route[route.length - 1] === startIndex ? route.reverse() : [];
+}
+
+function getSignalRouteEdgeCost(fromIndex, toIndex, startIndex, endIndex, profile, reused) {
+  const from = nodes[fromIndex].basePosition;
+  const to = nodes[toIndex].basePosition;
+  const start = nodes[startIndex].basePosition;
+  const end = nodes[endIndex].basePosition;
+  const stop = getRouteStop(to, start, end);
+  const guide = getSignalRouteGuidePoint(start, end, profile, stop);
+  const deviation = to.distanceTo(guide) * SIGNAL_ROUTE_DEVIATION_WEIGHT;
+  const reusePenalty = reused.has(toIndex) ? SIGNAL_ROUTE_REUSE_PENALTY : 0;
+  return from.distanceTo(to) + deviation + reusePenalty;
+}
+
+function getRouteStop(position, start, end) {
+  const span = end.clone().sub(start);
+  const lengthSq = Math.max(span.lengthSq(), 0.0001);
+  return THREE.MathUtils.clamp(position.clone().sub(start).dot(span) / lengthSq, 0, 1);
+}
+
+function getSignalRouteGuidePoint(start, end, profile, stop) {
+  const detour = Math.sin(stop * Math.PI);
+  const wobble = Math.sin(stop * Math.PI * 2) * detour;
+  return start
+    .clone()
+    .lerp(end, stop)
+    .addScaledVector(profile.detour, detour)
+    .addScaledVector(profile.wobble, wobble);
+}
+
+function updateSignalPath() {
+  if (state.signalPathSignals.length) state.signalPathSignals.fill(0);
+  if (!signalPath || !signalPathPositionAttribute) return;
+
+  const activeTransition = signalPath.transitions[state.signalPathOrder] || null;
+  const active = Boolean(state.connectedDesignActive && activeTransition && state.signalPathOpacity > 0.001);
+  signalPath.group.visible = active;
+  signalPath.line.material.opacity = active ? state.signalPathOpacity * 0.68 : 0;
+  if (active) signalPath.line.material.color.copy(activeTransition.color);
+
+  let offset = 0;
+
+  signalPath.transitions.forEach((transition) => {
+    const transitionActive = active && transition === activeTransition;
+
+    transition.routes.forEach((route) => {
+      const routeProgress = transitionActive ? getRailProgress(state.signalPathProgress, route.delay) : 0;
+      const segmentCount = route.nodeIndices.length - 1;
+      const drawnSegments = routeProgress * segmentCount;
+
+      for (let segmentIndex = 0; segmentIndex < segmentCount; segmentIndex += 1) {
+        const startNode = nodes[route.nodeIndices[segmentIndex]];
+        const endNode = nodes[route.nodeIndices[segmentIndex + 1]];
+        const segmentProgress = transitionActive ? THREE.MathUtils.clamp(drawnSegments - segmentIndex, 0, 1) : 0;
+        const startPoint = startNode.position;
+        const endPoint = startNode.position.clone().lerp(endNode.position, segmentProgress);
+
+        signalPathPositionAttribute.setXYZ(offset, startPoint.x, startPoint.y, startPoint.z);
+        signalPathPositionAttribute.setXYZ(offset + 1, endPoint.x, endPoint.y, endPoint.z);
+        offset += 2;
+      }
+
+      if (!transitionActive) return;
+
+      route.nodeIndices.forEach((nodeIndex, order) => {
+        const stop = segmentCount === 0 ? 1 : order / segmentCount;
+        const arrival = order === 0 ? 1 : smoothStep(stop - 0.11, stop + 0.03, routeProgress);
+        const node = nodes[nodeIndex];
+        const anchorBoost = node.isLabelAnchor ? 1.38 : 1.08;
+        const nodeGlow = arrival * state.signalPathOpacity * route.opacity * anchorBoost;
+        state.signalPathSignals[nodeIndex] = Math.max(state.signalPathSignals[nodeIndex] || 0, nodeGlow);
+      });
+    });
+  });
+
+  signalPathPositionAttribute.needsUpdate = true;
+}
+
+function getRailProgress(progress, delay) {
+  if (progress <= delay) return 0;
+  return THREE.MathUtils.clamp((progress - delay) / (1 - delay), 0, 1);
+}
+
+function smoothStep(edge0, edge1, value) {
+  return THREE.MathUtils.smoothstep(THREE.MathUtils.clamp(value, edge0, edge1), edge0, edge1);
+}
+
 function updateReveal(dt) {
   const distance = camera.position.distanceTo(controls.target);
   const direction = camera.position.clone().sub(controls.target).normalize();
   const angle = Math.acos(THREE.MathUtils.clamp(direction.dot(new THREE.Vector3(0, 0, 1)), -1, 1));
   const target = THREE.MathUtils.smoothstep(angle, 0.035, 0.26);
+  state.defaultViewWeight = getDefaultViewWeight(angle);
   const ease = 1 - Math.exp(-dt * 4.2);
   state.reveal += (target - state.reveal) * ease;
 
@@ -667,6 +1101,13 @@ function updateReveal(dt) {
       ring.material.opacity = 0.045 * state.reveal;
     });
   }
+}
+
+function getDefaultViewWeight(cameraAngle) {
+  const cameraWeight = 1 - smoothStep(0.018, 0.12, cameraAngle);
+  const rotationDelta = Math.abs(Math.atan2(Math.sin(networkGroup.rotation.y), Math.cos(networkGroup.rotation.y)));
+  const rotationWeight = 1 - smoothStep(0.02, 0.18, rotationDelta);
+  return cameraWeight * rotationWeight;
 }
 
 function activateNearestNodes(index) {
@@ -693,25 +1134,46 @@ function updateConnectedDesignLoop() {
 
   if (!state.connectedDesignActive) {
     state.sequenceSignals.fill(0);
+    state.signalPathOrder = -1;
+    state.signalPathProgress = 0;
+    state.signalPathOpacity = 0;
     return;
   }
 
   state.sequenceSignals.fill(0);
-  const elapsed = clock.elapsedTime - state.connectedDesignStart;
-  const interval = 1;
-  const duration = 2;
-  const cycle = CONNECTED_SEQUENCE.length * interval;
+  const elapsed = (clock.elapsedTime - state.connectedDesignStart) % CONNECTED_SEQUENCE_CYCLE;
 
   CONNECTED_SEQUENCE.forEach((groupId, order) => {
     const anchor = labelAnchors.find((item) => item.group.id === groupId);
     if (!anchor) return;
 
-    const phase = ((elapsed - order * interval) % cycle + cycle) % cycle;
-    if (phase >= duration) return;
+    const phase = elapsed - order * SEQUENCE_STEP_DURATION;
+    if (phase < 0 || phase >= SEQUENCE_LABEL_DURATION) return;
 
-    const envelope = Math.sin((phase / duration) * Math.PI);
-    state.sequenceSignals[anchor.nodeIndex] = envelope * 1.35;
+    const envelope = Math.sin((phase / SEQUENCE_LABEL_DURATION) * Math.PI);
+    state.sequenceSignals[anchor.nodeIndex] = envelope * (groupId === "signal" ? 1.5 : 1.35);
   });
+
+  state.signalPathOrder = -1;
+  state.signalPathProgress = 0;
+  state.signalPathOpacity = 0;
+
+  for (let order = 0; order < CONNECTED_SEQUENCE.length; order += 1) {
+    const pathStart = order * SEQUENCE_STEP_DURATION + SEQUENCE_PATH_START_OFFSET;
+    const pathElapsed = elapsed - pathStart;
+    if (pathElapsed < 0 || pathElapsed > SEQUENCE_PATH_DRAW_DURATION + SEQUENCE_PATH_FADE_DURATION) continue;
+
+    state.signalPathOrder = order;
+    state.signalPathProgress = THREE.MathUtils.clamp(pathElapsed / SEQUENCE_PATH_DRAW_DURATION, 0, 1);
+
+    if (pathElapsed <= SEQUENCE_PATH_DRAW_DURATION) {
+      state.signalPathOpacity = smoothStep(0, 0.12, state.signalPathProgress);
+    } else {
+      const fadeElapsed = pathElapsed - SEQUENCE_PATH_DRAW_DURATION;
+      state.signalPathOpacity = 1 - smoothStep(0, SEQUENCE_PATH_FADE_DURATION, fadeElapsed);
+    }
+    break;
+  }
 }
 
 function updateNodeMotion(time) {
@@ -764,8 +1226,11 @@ function markInteraction() {
 }
 
 function goToDefaultView() {
+  setAutoRotate(false);
+  networkGroup.rotation.y = 0;
   resetCamera(true);
   state.reveal = 0;
+  state.defaultViewWeight = 1;
   if (nodeMaterial) nodeMaterial.uniforms.uReveal.value = 0;
   if (guideGroup) {
     guideGroup.children.forEach((ring) => {
@@ -774,10 +1239,24 @@ function goToDefaultView() {
   }
 }
 
+function toggleAutoRotate() {
+  setAutoRotate(!state.autoRotateY);
+}
+
+function setAutoRotate(active) {
+  state.autoRotateY = active;
+  autoRotateButton.classList.toggle("active", state.autoRotateY);
+  autoRotateButton.setAttribute("aria-pressed", state.autoRotateY ? "true" : "false");
+}
+
 function toggleConnectedDesign() {
   state.connectedDesignActive = !state.connectedDesignActive;
   state.connectedDesignStart = clock.elapsedTime;
   state.sequenceSignals.fill(0);
+  state.signalPathSignals.fill(0);
+  state.signalPathOrder = -1;
+  state.signalPathProgress = 0;
+  state.signalPathOpacity = 0;
   connectedDesignButton.classList.toggle("active", state.connectedDesignActive);
 }
 
@@ -874,7 +1353,10 @@ function updateLabels() {
     const y = (-projected.y * 0.5 + 0.5) * window.innerHeight;
     const clampedX = THREE.MathUtils.clamp(x, 58, window.innerWidth - 58);
     const clampedY = THREE.MathUtils.clamp(y - 38, 20, window.innerHeight - 20);
+    const hovered = state.hovered === anchor.nodeIndex;
 
+    anchor.element.textContent = hovered ? anchor.group.label : getShortLabel(anchor.group);
+    anchor.element.classList.toggle("is-hovered", hovered);
     anchor.element.style.opacity = visible ? "1" : "0";
     anchor.element.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0) translate(-50%, -100%)`;
   });
@@ -928,9 +1410,29 @@ function clearNetworkObjects() {
   state.hovered = -1;
   state.hoverSignals = new Float32Array(0);
   state.sequenceSignals = new Float32Array(0);
+  state.signalPathSignals = new Float32Array(0);
+  state.signalPathOrder = -1;
+  state.signalPathProgress = 0;
+  state.signalPathOpacity = 0;
   state.reveal = 0;
 
-  [nodesMesh, linesMesh, guideGroup].forEach((object) => {
+  if (connectedTitleGroup) {
+    connectedTitleGroup.traverse((child) => {
+      child.geometry?.dispose();
+      if (Array.isArray(child.material)) {
+        child.material.forEach((material) => {
+          material.map?.dispose();
+          material.dispose();
+        });
+      } else if (child.material) {
+        child.material.map?.dispose();
+        child.material.dispose();
+      }
+    });
+    scene.remove(connectedTitleGroup);
+  }
+
+  [nodesMesh, linesMesh, guideGroup, signalPath?.group].forEach((object) => {
     if (!object) return;
     object.traverse?.((child) => {
       child.geometry?.dispose();
@@ -943,12 +1445,16 @@ function clearNetworkObjects() {
   nodesMesh = null;
   linesMesh = null;
   guideGroup = null;
+  signalPath = null;
+  connectedTitleGroup = null;
+  connectedTitleLetters = [];
   nodeMaterial = null;
   nodePositionAttribute = null;
   nodeSignalAttribute = null;
   nodeColorAttribute = null;
   linePositionAttribute = null;
   lineColorAttribute = null;
+  signalPathPositionAttribute = null;
 }
 
 function resize() {
@@ -963,23 +1469,33 @@ function resize() {
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
   if (nodeMaterial) nodeMaterial.uniforms.uPixelRatio.value = pixelRatio;
-  resetCamera(false);
+  updateCameraLimits();
+  updateConnectedTitleLayout();
 }
 
 function resetCamera(updateControls = true) {
-  const distance = getFitDistance();
-  controls.minDistance = Math.max(9, CONFIG.radius * 0.66);
-  controls.maxDistance = Math.max(CONFIG.radius * 4.6, distance * 1.35);
+  const distance = getFitDistance() * DEFAULT_VIEW_DISTANCE_SCALE;
+  state.defaultCameraDistance = distance;
+  updateCameraLimits(distance);
   camera.position.set(0, 0, distance);
   controls.target.set(0, 0, 0);
   if (updateControls) controls.update();
+  updateConnectedTitleLayout();
+}
+
+function updateCameraLimits(defaultDistance = state.defaultCameraDistance || getFitDistance() * DEFAULT_VIEW_DISTANCE_SCALE) {
+  controls.minDistance = Math.max(9, CONFIG.radius * 0.66);
+  controls.maxDistance = Math.max(CONFIG.radius * 9, defaultDistance * 2.6);
 }
 
 function getFitDistance() {
   const fov = THREE.MathUtils.degToRad(camera.fov);
   const tan = Math.tan(fov / 2);
   const aspect = Math.max(camera.aspect || 1, 0.1);
-  const radius = CONFIG.radius * 1.2;
+  const anchorRadius = GROUPS.reduce((max, group) => {
+    return Math.max(max, group.anchor.length() * CONFIG.radius);
+  }, CONFIG.radius);
+  const radius = Math.max(CONFIG.radius * 1.2, anchorRadius * 1.18);
   const verticalFit = radius / tan;
   const horizontalFit = radius / (tan * aspect);
   return Math.max(CONFIG.radius * 2.75, verticalFit, horizontalFit);
@@ -991,9 +1507,11 @@ function animate() {
   const time = clock.elapsedTime;
 
   controls.update();
+  if (state.autoRotateY) networkGroup.rotation.y += dt * 0.18;
   decaySignals(dt);
   updateNodeMotion(time);
   updateConnectedDesignLoop();
+  updateSignalPath();
   updateHover();
   updateSignalAttributes(dt);
   updateLineColors();
@@ -1002,6 +1520,7 @@ function animate() {
   if (guideGroup) guideGroup.rotation.y += dt * 0.018 * state.reveal;
   if (starField) starField.rotation.y -= dt * 0.006;
 
+  updateConnectedTitle();
   updateLabels();
   composer.render();
 }
